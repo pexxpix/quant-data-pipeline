@@ -30,6 +30,9 @@ from indicators import (
     MA_FAST,
     MA_PERIOD,
     MA_SLOW,
+    MACD_FAST,
+    MACD_SIGNAL,
+    MACD_SLOW,
     MFI_OVERBOUGHT,
     MFI_OVERSOLD,
     RSI_OVERBOUGHT,
@@ -53,6 +56,7 @@ DI_RELIABLE_AFTER = 45
 QUERY = """
 SELECT ticker, trading_date, close, rsi_14, mfi_14, cmf_20,
        adx_14, plus_di_14, minus_di_14, ma_50, above_ma50, ma_10, ma_20, ma_cross,
+       macd, macd_signal, macd_hist, macd_cross,
        rsi_zone, mfi_zone, cmf_signal, adx_signal,
        new_high_52w, new_low_52w
 FROM indicators
@@ -525,6 +529,20 @@ PAGE = """<!doctype html>
     </div>
   </div>
 
+  <div class="card" id="macdcross">
+    <h2>MACD cắt lên đường tín hiệu trong phiên hôm nay</h2>
+    <div class="muted" style="margin-bottom:6px">MACD (__MACD__) · phiên trước MACD ≤ đường tín hiệu, phiên mới nhất MACD &gt; đường tín hiệu
+      (đường xanh cắt lên đường cam trên TradingView) · cột "Dưới 0": cắt lên khi MACD còn âm, tức đà tăng mới chớm
+      sau một nhịp giảm · bấm vào mã để xem biểu đồ</div>
+    <div class="hscroll">
+    <table>
+      <thead><tr><th>Mã</th><th>Phiên</th><th class="r">Giá</th><th class="r">MACD</th><th class="r">Tín hiệu</th>
+        <th class="r">Histogram</th><th>Vị trí so với 0</th><th>Giá vs MA__MA__</th></tr></thead>
+      <tbody>__MACD_ROWS__</tbody>
+    </table>
+    </div>
+  </div>
+
   <div class="card" id="streak">
     <h2>Tăng giá liên tiếp từ __STREAK_MIN__ phiên trở lên</h2>
     <div class="muted" style="margin-bottom:6px">Giá đóng cửa tăng so với phiên trước liên tục đến phiên mới nhất
@@ -633,6 +651,27 @@ def cross_rows(data: pd.DataFrame) -> str:
     return "\n".join(rows)
 
 
+def macd_cross_rows(data: pd.DataFrame) -> str:
+    """Các mã có MACD cắt lên đường tín hiệu đúng ở phiên mới nhất của toàn bảng."""
+    last_day = data["trading_date"].max()
+    day = data[(data["trading_date"] == last_day) & (data["macd_cross"] == "up")]
+    if day.empty:
+        return (f'<tr><td colspan="8" class="empty">Phiên {html.escape(str(last_day))} không có mã nào '
+                f'có MACD cắt lên đường tín hiệu.</td></tr>')
+    rows = []
+    for _, r in day.sort_values("macd").iterrows():  # cắt lên từ vùng âm sâu nhất lên đầu
+        t = html.escape(str(r["ticker"]))
+        below = r["macd"] < 0
+        zero_tag = '<span class="tag in">dưới 0</span>' if below else '<span class="tag">trên 0</span>'
+        rows.append(
+            f'<tr data-ticker="{t}"><td class="tk">{t}</td><td>{r["trading_date"]}</td>'
+            f'<td class="num">{fmt(r["close"], 2)}</td><td class="num">{fmt(r["macd"], 3)}</td>'
+            f'<td class="num">{fmt(r["macd_signal"], 3)}</td><td class="num pos">{fmt(r["macd_hist"], 3)}</td>'
+            f'<td>{zero_tag}</td><td>{ma50_tag(r)}</td></tr>'
+        )
+    return "\n".join(rows)
+
+
 def streak_rows(streak) -> str:
     if streak is None or streak.empty:
         return (f'<tr><td colspan="7" class="empty">Hôm nay không có mã nào tăng giá '
@@ -682,6 +721,8 @@ def build_page(data: pd.DataFrame, screen: pd.DataFrame = None, streak: pd.DataF
         .replace("__SCREEN_ROWS__", screen_rows(screen))
         .replace("__STREAK_ROWS__", streak_rows(streak))
         .replace("__CROSS_ROWS__", cross_rows(data))
+        .replace("__MACD_ROWS__", macd_cross_rows(data))
+        .replace("__MACD__", f"{MACD_FAST}, {MACD_SLOW}, {MACD_SIGNAL}")
         .replace("__MAF__", str(MA_FAST))
         .replace("__MAS__", str(MA_SLOW))
         .replace("__STREAK_MIN__", str(STREAK_MIN))

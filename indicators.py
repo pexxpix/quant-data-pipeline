@@ -1,4 +1,4 @@
-"""Tính RSI, MFI, CMF, ADX/+DI/-DI, MA50 và cờ lập đỉnh/đáy 52 tuần cho mọi mã trong bảng
+"""Tính RSI, MFI, CMF, ADX/+DI/-DI, MA50, MACD và cờ lập đỉnh/đáy 52 tuần cho mọi mã trong bảng
 daily_prices, lưu vào bảng indicators.
 
 Chạy sau scraper.py. Mỗi lần chạy tính lại toàn bộ từ dữ liệu mới nhất,
@@ -37,6 +37,10 @@ MA_PERIOD = 50           # đường trung bình giản đơn (SMA) của giá �
 MA_FAST = 10             # MA ngắn
 MA_SLOW = 20             # MA dài: theo dõi giao cắt giữa MA10 và MA20
 
+MACD_FAST = 12           # MACD (đường xanh trên TradingView) = EMA12 - EMA26 của giá đóng cửa
+MACD_SLOW = 26
+MACD_SIGNAL = 9          # đường tín hiệu (đường cam) = EMA9 của MACD
+
 SOURCE_TABLE = "daily_prices"
 TABLE = "indicators"
 VN_TZ = "Asia/Ho_Chi_Minh"
@@ -58,6 +62,10 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
     ma_10         DOUBLE PRECISION,
     ma_20         DOUBLE PRECISION,
     ma_cross      TEXT,
+    macd          DOUBLE PRECISION,
+    macd_signal   DOUBLE PRECISION,
+    macd_hist     DOUBLE PRECISION,
+    macd_cross    TEXT,
     rsi_zone      TEXT,
     mfi_zone      TEXT,
     cmf_signal    TEXT,
@@ -84,6 +92,10 @@ MIGRATIONS = [
     f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS ma_10 DOUBLE PRECISION",
     f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS ma_20 DOUBLE PRECISION",
     f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS ma_cross TEXT",
+    f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS macd DOUBLE PRECISION",
+    f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS macd_signal DOUBLE PRECISION",
+    f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS macd_hist DOUBLE PRECISION",
+    f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS macd_cross TEXT",
 ]
 
 # Chỉ lấy snapshot mới nhất của mỗi mã: snapshot đó đã chứa đủ ~1 năm giá,
@@ -247,6 +259,17 @@ def ma_cross(fast: pd.Series, slow: pd.Series) -> pd.Series:
     return out
 
 
+def macd(close: pd.Series, fast: int = MACD_FAST, slow: int = MACD_SLOW, signal: int = MACD_SIGNAL):
+    """MACD giống TradingView (12, 26, close, 9). Trả về (macd, signal, histogram):
+    macd = EMA12 - EMA26, signal = EMA9 của macd, histogram = macd - signal (cột xanh/đỏ).
+    Mã chưa đủ `slow` phiên thì chưa có macd, chưa đủ `slow + signal - 1` phiên thì chưa có signal."""
+    ema_fast = close.ewm(span=fast, adjust=False, min_periods=fast).mean()
+    ema_slow = close.ewm(span=slow, adjust=False, min_periods=slow).mean()
+    line = ema_fast - ema_slow
+    sig = line.ewm(span=signal, adjust=False, min_periods=signal).mean()
+    return line, sig, line - sig
+
+
 def adx_label(adx_value, plus_di, minus_di):
     if pd.isna(adx_value):
         return None
@@ -283,6 +306,8 @@ def compute(prices: pd.DataFrame) -> pd.DataFrame:
         df["ma_10"], _ = moving_average(df["close"], MA_FAST)
         df["ma_20"], _ = moving_average(df["close"], MA_SLOW)
         df["ma_cross"] = ma_cross(df["ma_10"], df["ma_20"])
+        df["macd"], df["macd_signal"], df["macd_hist"] = macd(df["close"])
+        df["macd_cross"] = ma_cross(df["macd"], df["macd_signal"])  # 'up' = MACD cắt lên đường tín hiệu
         frames.append(df)
 
     out = pd.concat(frames, ignore_index=True)
@@ -297,12 +322,13 @@ def compute(prices: pd.DataFrame) -> pd.DataFrame:
     for col in ["rsi_14", "mfi_14", "adx_14", "plus_di_14", "minus_di_14"]:
         out[col] = out[col].round(2)
     out["cmf_20"] = out["cmf_20"].round(4)
-    for col in ["ma_50", "ma_10", "ma_20"]:
+    for col in ["ma_50", "ma_10", "ma_20", "macd", "macd_signal", "macd_hist"]:
         out[col] = out[col].round(4)  # cờ above_ma50 đã tính trên giá trị chưa làm tròn
     return out[
         ["ticker", "trading_date", "close", "volume", "rsi_14", "mfi_14", "cmf_20",
          "adx_14", "plus_di_14", "minus_di_14", "ma_50", "above_ma50",
          "ma_10", "ma_20", "ma_cross",
+         "macd", "macd_signal", "macd_hist", "macd_cross",
          "rsi_zone", "mfi_zone", "cmf_signal", "adx_signal", "new_high_52w", "new_low_52w",
          "snapshot_date", "computed_at"]
     ]
@@ -369,6 +395,8 @@ def print_summary(result: pd.DataFrame):
     downs = sorted(day.loc[day["ma_cross"] == "down", "ticker"])
     print(f"MA{MA_FAST} cắt lên MA{MA_SLOW}: {', '.join(ups) or '–'} | "
           f"MA{MA_SLOW} cắt lên MA{MA_FAST} (MA{MA_FAST} cắt xuống): {', '.join(downs) or '–'}")
+    macd_ups = sorted(day.loc[day["macd_cross"] == "up", "ticker"])
+    print(f"MACD cắt lên đường tín hiệu: {', '.join(macd_ups) or '–'}")
 
 
 def main():
