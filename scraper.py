@@ -24,7 +24,7 @@ TOP_100 = [
     "PDR", "DHG", "BMP", "DXG", "NLG","KSB","VOS", "HAH", "TNG", "DDV", "CTD", "VGT"
 ]
 # Mã theo dõi riêng (ngoài top 100). Các mã cũ HPG, POW, PLX, HDB, EIB, TCX, VIX, GMD, MSN đã nằm trong TOP_100.
-EXTRA = ["PC1", "TCH", "VPL", "DCL", "VPI", "PET", "VTP", "CTR", "NAB", "VSC", "BSR", "GEE", "PVD", "DGW", "PVT", "PVP"]
+EXTRA = ["PC1", "TCH", "VPL", "DCL", "VPI", "PET", "VTP", "CTR", "NAB", "VSC", "BSR", "GEE", "PVD", "DGW", "PVT", "PVP", "KLB", "TV2"]
 # Gộp, bỏ mã trùng (giữ thứ tự xuất hiện đầu tiên)
 WATCH_LIST = list(dict.fromkeys(TOP_100 + EXTRA))
 # 340 phiên = 250 phiên (52 tuần) để so đỉnh/đáy + 90 phiên hiển thị trên biểu đồ.
