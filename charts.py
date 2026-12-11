@@ -106,6 +106,47 @@ ORDER BY pct DESC                        -- tăng mạnh nhất lên đầu
 LIMIT :top
 """
 
+# Bộ lọc "Top tăng giá phiên hôm nay": so với giá đóng cửa phiên liền trước.
+# Mã "đột biến" = tăng >= GAINER_SURGE_PCT, KL >= GAINER_VOL_MULT x TB KL GAINER_VOL_SESSIONS phiên trước
+# (không tính phiên hôm nay) và đóng cửa ở nửa trên cây nến. Mã đột biến luôn được hiện, kể cả ngoài top.
+GAINER_TOP = 20
+GAINER_SURGE_PCT = 4.0
+GAINER_VOL_SESSIONS = 10
+GAINER_VOL_MULT = 2.0
+GAINER_CLOSE_POS = 0.5    # (giá đóng cửa - thấp nhất) / (cao nhất - thấp nhất)
+
+GAINER_QUERY = """
+WITH p AS (
+    SELECT ticker, trading_date, high, low, close, volume,
+           LAG(close) OVER w                                                AS prev_close,
+           AVG(volume) OVER (w ROWS BETWEEN :vol_n PRECEDING AND 1 PRECEDING) AS vol_base,
+           COUNT(*)    OVER (w ROWS BETWEEN :vol_n PRECEDING AND 1 PRECEDING) AS n_base
+    FROM daily_prices
+    WINDOW w AS (PARTITION BY ticker ORDER BY trading_date)
+),
+today AS (
+    SELECT ticker, trading_date AS last_date, prev_close, close AS close_now, volume,
+           100 * (close / prev_close - 1)                              AS pct,
+           CASE WHEN n_base = :vol_n AND vol_base > 0 THEN volume / vol_base END AS vol_ratio,
+           close * volume / 1e6                                        AS value_bn,
+           -- high = low (trần trắng bên bán) coi như đóng cửa ở đỉnh nến
+           COALESCE((close - low) / NULLIF(high - low, 0), 1)          AS close_pos
+    FROM p
+    WHERE trading_date = (SELECT MAX(trading_date) FROM daily_prices)  -- mã thiếu phiên mới nhất bị loại
+      AND prev_close > 0
+),
+ranked AS (
+    SELECT *,
+           (pct >= :surge_pct AND vol_ratio >= :mult AND close_pos >= :close_pos) AS surge,
+           ROW_NUMBER() OVER (ORDER BY pct DESC)                            AS rank_pct
+    FROM today
+)
+SELECT ticker, last_date, prev_close, close_now, pct, volume, vol_ratio, value_bn, surge
+FROM ranked
+WHERE rank_pct <= :top OR surge
+ORDER BY pct DESC                        -- tăng mạnh nhất lên đầu
+"""
+
 # Bộ lọc "Tăng giá liên tiếp": mã có giá đóng cửa tăng ít nhất STREAK_MIN phiên liền, tính đến phiên mới nhất
 STREAK_MIN = 3
 
@@ -516,6 +557,22 @@ PAGE = """<!doctype html>
     </div>
   </div>
 
+  <div class="card" id="gainers">
+    <h2>Top tăng giá phiên hôm nay</h2>
+    <div class="muted" style="margin-bottom:6px">% giá: giá đóng cửa so với phiên liền trước · xếp theo % tăng ·
+      <span class="tag hot">đột biến</span>: tăng ≥ __GAINER_PCT__%, khối lượng ≥ __GAINER_MULT__ lần trung bình
+      __GAINER_VOL_N__ phiên trước và đóng cửa ở nửa trên cây nến (luôn hiện, kể cả ngoài top __GAINER_TOP__) ·
+      bấm vào mã để xem biểu đồ</div>
+    <div class="hscroll">
+    <table>
+      <thead><tr><th>Mã</th><th>Phiên</th><th class="r">Giá hôm trước</th><th class="r">Giá hiện tại</th>
+        <th class="r">% phiên</th><th class="r">Khối lượng</th><th class="r">KL / TB __GAINER_VOL_N__ phiên</th>
+        <th class="r">GTGD (tỷ đồng)</th><th></th></tr></thead>
+      <tbody>__GAINER_ROWS__</tbody>
+    </table>
+    </div>
+  </div>
+
   <div class="card" id="macross">
     <h2>MA__MAF__ cắt lên MA__MAS__ trong phiên hôm nay</h2>
     <div class="muted" style="margin-bottom:6px">Phiên trước MA__MAF__ ≤ MA__MAS__, phiên mới nhất MA__MAF__ &gt; MA__MAS__ ·
@@ -623,6 +680,25 @@ def screen_rows(screen) -> str:
     return "\n".join(rows)
 
 
+def gainer_rows(gainers) -> str:
+    if gainers is None or gainers.empty:
+        return '<tr><td colspan="9" class="empty">Chưa có dữ liệu phiên hôm nay.</td></tr>'
+    rows = []
+    for _, r in gainers.iterrows():
+        t = html.escape(str(r["ticker"]))
+        pct = r["pct"]
+        cls = "pos" if pct > 0 else "neg" if pct < 0 else ""
+        ratio = "–" if pd.isna(r["vol_ratio"]) else f'{fmt(r["vol_ratio"], 2)}×'
+        tag = '<span class="tag hot">đột biến</span>' if is_true(r["surge"]) else ""
+        rows.append(
+            f'<tr data-ticker="{t}"><td class="tk">{t}</td><td>{r["last_date"]}</td>'
+            f'<td class="num">{fmt(r["prev_close"], 2)}</td><td class="num">{fmt(r["close_now"], 2)}</td>'
+            f'<td class="num {cls}">{pct:+.2f}%</td><td class="num">{r["volume"]:,.0f}</td>'
+            f'<td class="num">{ratio}</td><td class="num">{fmt(r["value_bn"], 1)}</td><td>{tag}</td></tr>'
+        )
+    return "\n".join(rows)
+
+
 def ma50_tag(r) -> str:
     if pd.isna(r["ma_50"]):
         return '<span class="tag">–</span>'
@@ -688,7 +764,8 @@ def streak_rows(streak) -> str:
     return "\n".join(rows)
 
 
-def build_page(data: pd.DataFrame, screen: pd.DataFrame = None, streak: pd.DataFrame = None) -> str:
+def build_page(data: pd.DataFrame, screen: pd.DataFrame = None, streak: pd.DataFrame = None,
+               gainers: pd.DataFrame = None) -> str:
     data = data.sort_values(["ticker", "trading_date"]).reset_index(drop=True)
     data["trading_date"] = pd.to_datetime(data["trading_date"]).dt.strftime("%Y-%m-%d")
     data["pos"] = data.groupby("ticker").cumcount()  # phiên thứ mấy trong lịch sử của mã
@@ -720,6 +797,11 @@ def build_page(data: pd.DataFrame, screen: pd.DataFrame = None, streak: pd.DataF
         .replace("__MA__", str(MA_PERIOD))
         .replace("__SCREEN_ROWS__", screen_rows(screen))
         .replace("__STREAK_ROWS__", streak_rows(streak))
+        .replace("__GAINER_ROWS__", gainer_rows(gainers))
+        .replace("__GAINER_PCT__", f"{GAINER_SURGE_PCT:g}")
+        .replace("__GAINER_MULT__", f"{GAINER_VOL_MULT:g}")
+        .replace("__GAINER_VOL_N__", str(GAINER_VOL_SESSIONS))
+        .replace("__GAINER_TOP__", str(GAINER_TOP))
         .replace("__CROSS_ROWS__", cross_rows(data))
         .replace("__MACD_ROWS__", macd_cross_rows(data))
         .replace("__MACD__", f"{MACD_FAST}, {MACD_SLOW}, {MACD_SIGNAL}")
@@ -746,6 +828,10 @@ def run(engine):
             "mult": SCREEN_VOL_MULT, "top": SCREEN_TOP,
         })
         streak = pd.read_sql(text(STREAK_QUERY), conn, params={"min_streak": STREAK_MIN})
+        gainers = pd.read_sql(text(GAINER_QUERY), conn, params={
+            "vol_n": GAINER_VOL_SESSIONS, "surge_pct": GAINER_SURGE_PCT, "mult": GAINER_VOL_MULT,
+            "close_pos": GAINER_CLOSE_POS, "top": GAINER_TOP,
+        })
     if data.empty:
         print("LỖI: bảng indicators chưa có dữ liệu. Hãy chạy indicators.py trước.")
         sys.exit(1)
@@ -753,10 +839,13 @@ def run(engine):
           + (f" ({', '.join(screen['ticker'])})" if not screen.empty else ""))
     print(f"Tăng giá liên tiếp >= {STREAK_MIN} phiên: {len(streak)} mã"
           + (f" ({', '.join(streak['ticker'])})" if not streak.empty else ""))
+    surge = gainers[gainers["surge"].fillna(False).astype(bool)] if not gainers.empty else gainers
+    print(f"Tăng đột biến kèm thanh khoản hôm nay: {len(surge)} mã"
+          + (f" ({', '.join(surge['ticker'])})" if not surge.empty else ""))
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     path = os.path.join(OUTPUT_DIR, "index.html")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(build_page(data, screen, streak))
+        f.write(build_page(data, screen, streak, gainers))
     print(f"Đã vẽ biểu đồ cho {data['ticker'].nunique()} mã -> {path}")
     return path
 
