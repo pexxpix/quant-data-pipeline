@@ -34,6 +34,7 @@ KEEP_SESSIONS = 340
 # sau đó cắt lại đúng KEEP_SESSIONS phiên.
 FETCH_CALENDAR_DAYS = 540
 VN_TZ = "Asia/Ho_Chi_Minh"
+MARKET_CLOSE_HOUR = 15  # sàn đóng cửa 14:45, giao dịch thỏa thuận tới 15:00
 COLUMNS = ["trading_date", "open", "high", "low", "close", "volume"]
 
 HEADERS = {
@@ -132,12 +133,23 @@ def fetch_from_provider(name, url, make_params, parser, ticker, start_ts, end_ts
     return df
 
 
-def get_stock_data(ticker, snapshot_date):
-    """Lấy KEEP_SESSIONS phiên gần nhất của một mã."""
+def drop_unfinished(df, now):
+    """Bỏ phiên hôm nay nếu lấy dữ liệu trước giờ đóng cửa (15:00 giờ VN).
+
+    GitHub Actions hay chạy trễ, có hôm rơi vào giờ giao dịch: khi đó giá và khối lượng
+    của phiên hôm nay mới là số tạm."""
+    now = now.astimezone(ZoneInfo(VN_TZ))
+    if now.hour >= MARKET_CLOSE_HOUR:
+        return df
+    return df[df["trading_date"] != now.strftime("%Y-%m-%d")]
+
+
+def get_stock_data(ticker, snapshot_date, keep=KEEP_SESSIONS, calendar_days=FETCH_CALENDAR_DAYS):
+    """Lấy `keep` phiên đã kết thúc gần nhất của một mã."""
     print(f"Đang kéo dữ liệu cho mã {ticker}...")
 
     end_ts = int(time.time())
-    start_ts = int((datetime.now() - timedelta(days=FETCH_CALENDAR_DAYS)).timestamp())
+    start_ts = int((datetime.now() - timedelta(days=calendar_days)).timestamp())
 
     for name, url, make_params, parser in PROVIDERS:
         df = fetch_from_provider(name, url, make_params, parser, ticker, start_ts, end_ts)
@@ -146,11 +158,12 @@ def get_stock_data(ticker, snapshot_date):
 
         for col in COLUMNS[1:]:
             df[col] = pd.to_numeric(df[col], errors="coerce")
+        df = drop_unfinished(df, datetime.now(ZoneInfo(VN_TZ)))
         df = (
             df.dropna(subset=["close"])
             .drop_duplicates("trading_date", keep="last")
             .sort_values("trading_date")
-            .tail(KEEP_SESSIONS)  # đúng KEEP_SESSIONS phiên gần nhất
+            .tail(keep)  # đúng `keep` phiên gần nhất
             .reset_index(drop=True)
         )
         if df.empty:
