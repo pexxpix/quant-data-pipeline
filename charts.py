@@ -19,8 +19,10 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs_version
 from plotly.subplots import make_subplots
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
+from backtest import FEE, HORIZONS, TAX, is_useful
+from backtest import TABLE as BACKTEST_TABLE
 # Dùng chung ngưỡng và cách kết nối với indicators.py để hai file luôn khớp nhau
 from indicators import (
     ADX_NO_TREND,
@@ -600,6 +602,7 @@ PAGE = """<!doctype html>
     </div>
   </div>
 
+__BACKTEST__
   <div class="card" id="streak">
     <h2>Tăng giá liên tiếp từ __STREAK_MIN__ phiên trở lên</h2>
     <div class="muted" style="margin-bottom:6px">Giá đóng cửa tăng so với phiên trước liên tục đến phiên mới nhất
@@ -748,6 +751,60 @@ def macd_cross_rows(data: pd.DataFrame) -> str:
     return "\n".join(rows)
 
 
+def pct_cell(value) -> str:
+    return f'<td class="num {"pos" if value > 0 else "neg" if value < 0 else ""}">{100 * value:+.2f}%</td>'
+
+
+def backtest_card(results) -> str:
+    """Khung kết quả backtest MACD cắt lên. Chưa chạy backtest lần nào thì không hiện khung."""
+    if results is None or results.empty:
+        return ""
+    total = results[results["year"].isna()].set_index("horizon")
+    yearly = results[results["year"].notna()].pivot(index="year", columns="horizon", values="mean_excess")
+    rows = []
+    for h in HORIZONS:
+        r = total.loc[h]
+        verdict = ('<span class="tag in">Có ích</span>' if is_useful(results, h)
+                   else '<span class="tag">Chưa có bằng chứng</span>')
+        rows.append(
+            f'<tr><td class="tk">{h} phiên</td><td class="num">{r["n_trades"]:,}</td>'
+            f'<td class="num">{100 * r["win_rate"]:.1f}%</td>{pct_cell(r["mean_net"])}{pct_cell(r["mean_excess"])}'
+            f'<td class="num">{100 * r["ci_low"]:+.2f}% đến {100 * r["ci_high"]:+.2f}%</td><td>{verdict}</td></tr>')
+    year_rows = "".join(
+        f'<tr><td class="tk">{int(year)}</td>'
+        + "".join('<td class="num">–</td>' if pd.isna(v) else pct_cell(v) for v in row.reindex(HORIZONS)) + "</tr>"
+        for year, row in yearly.iterrows())
+    first = total.iloc[0]
+    return f"""
+  <div class="card" id="backtest">
+    <h2>Kiểm định quá khứ: mua khi MACD cắt lên có lãi không?</h2>
+    <div class="muted" style="margin-bottom:6px">Mua giá mở cửa phiên sau tín hiệu, bán giá đóng cửa sau N phiên ·
+      đã trừ phí {100 * FEE:g}% mỗi chiều và thuế {100 * TAX:g}% khi bán · dữ liệu đến {first["data_to"]}</div>
+    <div class="hscroll">
+    <table>
+      <thead><tr><th>Thời gian giữ</th><th class="r">Số lệnh</th><th class="r">Tỷ lệ thắng</th>
+        <th class="r">Lãi TB sau phí</th><th class="r">Hơn mức chung</th><th class="r">Khoảng tin cậy 95%</th>
+        <th>Kết luận</th></tr></thead>
+      <tbody>{"".join(rows)}</tbody>
+    </table>
+    </div>
+    <h2 style="margin-top:14px">Hơn mức chung, theo từng năm</h2>
+    <div class="hscroll">
+    <table>
+      <thead><tr><th>Năm</th>{"".join(f'<th class="r">{h} phiên</th>' for h in HORIZONS)}</tr></thead>
+      <tbody>{year_rows}</tbody>
+    </table>
+    </div>
+    <p class="note">Mức chung là lãi trung bình của mọi mã trong danh sách, mua và bán cùng ngày, chưa trừ phí.
+      "Có ích" khi khoảng tin cậy nằm trên 0 và hơn mức chung ở đa số các năm.<br>
+      Hạn chế: danh sách mã chọn theo hiện tại nên thiếu các mã đã sa sút hoặc hủy niêm yết, lãi tuyệt đối vì vậy đẹp hơn
+      thực tế. Giả định mua đúng giá mở cửa và bán đúng giá đóng cửa. Giá trần tính theo sàn hiện tại của mã.
+      Đã bỏ {first["skipped_ceiling"]} tín hiệu vì mở cửa ở giá trần và {first["skipped_no_trade"]} vì mã không giao dịch;
+      số lệnh có phiên bán bị khóa sàn: {", ".join(f'{total.at[h, "locked_exits"]} (giữ {h} phiên)' for h in HORIZONS)}.</p>
+  </div>
+"""
+
+
 def streak_rows(streak) -> str:
     if streak is None or streak.empty:
         return (f'<tr><td colspan="7" class="empty">Hôm nay không có mã nào tăng giá '
@@ -765,7 +822,7 @@ def streak_rows(streak) -> str:
 
 
 def build_page(data: pd.DataFrame, screen: pd.DataFrame = None, streak: pd.DataFrame = None,
-               gainers: pd.DataFrame = None) -> str:
+               gainers: pd.DataFrame = None, backtest: pd.DataFrame = None) -> str:
     data = data.sort_values(["ticker", "trading_date"]).reset_index(drop=True)
     data["trading_date"] = pd.to_datetime(data["trading_date"]).dt.strftime("%Y-%m-%d")
     data["pos"] = data.groupby("ticker").cumcount()  # phiên thứ mấy trong lịch sử của mã
@@ -796,6 +853,7 @@ def build_page(data: pd.DataFrame, screen: pd.DataFrame = None, streak: pd.DataF
         .replace("__MA_BREADTH__", ma_breadth_headline(data))
         .replace("__MA__", str(MA_PERIOD))
         .replace("__SCREEN_ROWS__", screen_rows(screen))
+        .replace("__BACKTEST__", backtest_card(backtest))
         .replace("__STREAK_ROWS__", streak_rows(streak))
         .replace("__GAINER_ROWS__", gainer_rows(gainers))
         .replace("__GAINER_PCT__", f"{GAINER_SURGE_PCT:g}")
@@ -832,6 +890,9 @@ def run(engine):
             "vol_n": GAINER_VOL_SESSIONS, "surge_pct": GAINER_SURGE_PCT, "mult": GAINER_VOL_MULT,
             "close_pos": GAINER_CLOSE_POS, "top": GAINER_TOP,
         })
+        # bảng này chỉ có sau khi chạy workflow Backtest
+        backtest = (pd.read_sql(text(f"SELECT * FROM {BACKTEST_TABLE}"), conn)
+                    if inspect(conn).has_table(BACKTEST_TABLE) else None)
     if data.empty:
         print("LỖI: bảng indicators chưa có dữ liệu. Hãy chạy indicators.py trước.")
         sys.exit(1)
@@ -845,7 +906,7 @@ def run(engine):
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     path = os.path.join(OUTPUT_DIR, "index.html")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(build_page(data, screen, streak, gainers))
+        f.write(build_page(data, screen, streak, gainers, backtest))
     print(f"Đã vẽ biểu đồ cho {data['ticker'].nunique()} mã -> {path}")
     return path
 
