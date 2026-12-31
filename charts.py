@@ -21,7 +21,7 @@ from plotly.offline import get_plotlyjs_version
 from plotly.subplots import make_subplots
 from sqlalchemy import inspect, text
 
-from backtest import FEE, HORIZONS, TAX, is_useful
+from backtest import FEE, TAX, is_useful
 from backtest import TABLE as BACKTEST_TABLE
 # Dùng chung ngưỡng và cách kết nối với indicators.py để hai file luôn khớp nhau
 from indicators import (
@@ -760,9 +760,10 @@ def backtest_card(results) -> str:
     if results is None or results.empty:
         return ""
     total = results[results["year"].isna()].set_index("horizon")
+    horizons = list(total.index)  # theo bảng đã lưu, để đổi HORIZONS không làm hỏng trang
     yearly = results[results["year"].notna()].pivot(index="year", columns="horizon", values="mean_excess")
     rows = []
-    for h in HORIZONS:
+    for h in horizons:
         r = total.loc[h]
         verdict = ('<span class="tag in">Có ích</span>' if is_useful(results, h)
                    else '<span class="tag">Chưa có bằng chứng</span>')
@@ -772,7 +773,7 @@ def backtest_card(results) -> str:
             f'<td class="num">{100 * r["ci_low"]:+.2f}% đến {100 * r["ci_high"]:+.2f}%</td><td>{verdict}</td></tr>')
     year_rows = "".join(
         f'<tr><td class="tk">{int(year)}</td>'
-        + "".join('<td class="num">–</td>' if pd.isna(v) else pct_cell(v) for v in row.reindex(HORIZONS)) + "</tr>"
+        + "".join('<td class="num">–</td>' if pd.isna(v) else pct_cell(v) for v in row.reindex(horizons)) + "</tr>"
         for year, row in yearly.iterrows())
     first = total.iloc[0]
     return f"""
@@ -791,7 +792,7 @@ def backtest_card(results) -> str:
     <h2 style="margin-top:14px">Hơn mức chung, theo từng năm</h2>
     <div class="hscroll">
     <table>
-      <thead><tr><th>Năm</th>{"".join(f'<th class="r">{h} phiên</th>' for h in HORIZONS)}</tr></thead>
+      <thead><tr><th>Năm</th>{"".join(f'<th class="r">{h} phiên</th>' for h in horizons)}</tr></thead>
       <tbody>{year_rows}</tbody>
     </table>
     </div>
@@ -800,7 +801,7 @@ def backtest_card(results) -> str:
       Hạn chế: danh sách mã chọn theo hiện tại nên thiếu các mã đã sa sút hoặc hủy niêm yết, lãi tuyệt đối vì vậy đẹp hơn
       thực tế. Giả định mua đúng giá mở cửa và bán đúng giá đóng cửa. Giá trần tính theo sàn hiện tại của mã.
       Đã bỏ {first["skipped_ceiling"]} tín hiệu vì mở cửa ở giá trần và {first["skipped_no_trade"]} vì mã không giao dịch;
-      số lệnh có phiên bán bị khóa sàn: {", ".join(f'{total.at[h, "locked_exits"]} (giữ {h} phiên)' for h in HORIZONS)}.</p>
+      số lệnh có phiên bán bị khóa sàn: {", ".join(f'{total.at[h, "locked_exits"]} (giữ {h} phiên)' for h in horizons)}.</p>
   </div>
 """
 

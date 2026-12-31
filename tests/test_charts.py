@@ -41,6 +41,12 @@ def test_card_says_when_signal_is_useful():
     assert ">Có ích<" in charts.backtest_card(results(ci_low=0.001))
 
 
+def test_card_survives_a_horizon_not_computed_yet():
+    old = results()
+    page = charts.backtest_card(old[old["horizon"] != 20])
+    assert "10 phiên" in page and "20 phiên" not in page
+
+
 @pytest.mark.skipif(not DB, reason="cần TEST_DATABASE_URL trỏ tới Postgres dùng để test")
 def test_page_builds_with_and_without_backtest_table(tmp_path, monkeypatch):
     engine = create_engine(DB)
