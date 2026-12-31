@@ -6,7 +6,7 @@ không bị đụng tới.
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
@@ -37,10 +37,16 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
 def clean(df):
     """Bỏ phiên không giao dịch và dòng giá hỏng.
 
-    Khi mã không giao dịch, VNDirect vẫn trả một nến phẳng có khối lượng 0. Giữ lại thì backtest
-    sẽ tưởng là mua bán được trong phiên đó."""
+    Khi mã không giao dịch, VNDirect vẫn trả nến giả: thường là nến phẳng có khối lượng 0, đôi khi
+    lặp lại nến cuối (cùng khối lượng) với giá chưa điều chỉnh, vd HHV 10-19/01/2022. Giữ lại thì
+    backtest sẽ tưởng là mua bán được trong phiên đó."""
     ok = (df[["open", "high", "low", "close"]] > 0).all(axis=1) & (df["volume"] > 0).fillna(False)
-    return df[ok.astype(bool)].reset_index(drop=True)
+    df = df[ok.astype(bool)].reset_index(drop=True)
+    bars, prev = df[["open", "high", "low", "close"]], df[["open", "high", "low", "close"]].shift(1)
+    same_price = (bars == prev).all(axis=1)
+    jump = (bars["close"] / prev["close"] - 1).abs() > JUMP_LIMIT
+    repeated = (df["volume"] == df["volume"].shift(1)).fillna(False).astype(bool) & (same_price | jump)
+    return df[~repeated].reset_index(drop=True)
 
 
 def price_warnings(df):
@@ -59,6 +65,15 @@ def save_ticker(df, engine):
         df.to_sql(TABLE, conn, if_exists="append", index=False, method="multi", chunksize=1000)
 
 
+def loses_history(df, engine):
+    """True nếu bản mới bắt đầu muộn hơn bản đang lưu quá 30 ngày: nguồn trả thiếu, hoặc phải dùng
+    nguồn dự phòng có lịch sử ngắn. Khi đó giữ bản cũ."""
+    with engine.connect() as conn:
+        first = conn.execute(text(f"SELECT MIN(trading_date) FROM {TABLE} WHERE ticker = :t"),
+                             {"t": df.at[0, "ticker"]}).scalar()
+    return first is not None and date.fromisoformat(df.at[0, "trading_date"]) > first + timedelta(days=30)
+
+
 def main():
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
@@ -74,7 +89,7 @@ def main():
         df = get_stock_data(ticker, snapshot_date, keep=MAX_SESSIONS, calendar_days=MAX_CALENDAR_DAYS)
         if not df.empty:
             df = clean(df)
-        if df.empty:
+        if df.empty or loses_history(df, engine):
             failed.append(ticker)
         else:
             warnings += price_warnings(df)
@@ -86,7 +101,7 @@ def main():
     for w in warnings:
         print(f"CẢNH BÁO: {w}")
     if failed:
-        print(f"CẢNH BÁO: không tải được, giữ lịch sử cũ của: {', '.join(failed)}")
+        print(f"CẢNH BÁO: không tải được đủ, giữ lịch sử cũ của: {', '.join(failed)}")
         sys.exit(1)
 
 

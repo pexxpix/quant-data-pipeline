@@ -33,7 +33,7 @@ UPCOM = {"VGI", "ACV", "MVN", "MSR", "VEA", "FOX", "DRI", "QNS", "TVN", "PHP", "
 
 
 # ---------------------------------------------------------------------------
-# BA HÀM TAI VIẾT
+# QUY TẮC MUA BÁN
 # Tham số ghi "Bảng" là DataFrame: dòng = phiên có tín hiệu, cột = mã.
 # Phép tính pandas chạy trên cả bảng cùng lúc, không cần vòng lặp.
 # ---------------------------------------------------------------------------
@@ -45,7 +45,8 @@ def can_buy(open_next, prev_close, band):
     band:       Bảng biên độ của phiên sau (0.07, 0.10 hoặc 0.15)
     Trả về Bảng True/False. False khi mở cửa ở giá trần (tăng >= band - CEILING_TOLERANCE)
     hoặc khi mã không giao dịch."""
-    raise NotImplementedError("Tai viết hàm can_buy")
+    gain = open_next / prev_close - 1
+    return gain < band - CEILING_TOLERANCE  # ô trống so sánh luôn ra False
 
 
 def net_return(buy, sell, fee=FEE, tax=TAX):
@@ -53,7 +54,9 @@ def net_return(buy, sell, fee=FEE, tax=TAX):
 
     buy, sell: Bảng giá mua và Bảng giá bán
     Mua: trả tiền cổ phiếu cộng phí. Bán: nhận tiền cổ phiếu trừ phí và trừ thuế."""
-    raise NotImplementedError("Tai viết hàm net_return")
+    paid = buy * (1 + fee)
+    received = sell * (1 - fee - tax)
+    return received / paid - 1
 
 
 def excess_return(net, gross, buyable):
@@ -64,7 +67,8 @@ def excess_return(net, gross, buyable):
     buyable: Bảng True/False từ can_buy
     Mốc của mỗi phiên = trung bình `gross` của các mã mua được trong phiên đó.
     Trả về Bảng net trừ mốc của đúng phiên đó."""
-    raise NotImplementedError("Tai viết hàm excess_return")
+    benchmark = gross.where(buyable).mean(axis=1)
+    return net.sub(benchmark, axis=0)
 
 
 # ---------------------------------------------------------------------------
